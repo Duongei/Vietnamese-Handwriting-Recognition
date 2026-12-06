@@ -26,7 +26,7 @@ Dataset [VietHTR-Line](https://huggingface.co/datasets/5CD-AI/VietHTR-Line) cầ
 ```bash
 pip install -r requirements.txt
 python3 train.py --data-dir data --variant bahdanau --seed 42
-python3 test.py --data-dir data --variant bahdanau
+python3 test.py --data-dir data --variant bahdanau --output-dir outputs/task3_best_model
 ```
 
 Training mặc định dừng sau 10 epoch liên tiếp không có CER validation tốt hơn (tối đa 1.000 epoch). Để tiếp tục fine-tune từ một checkpoint, thêm `--initial-weights <checkpoint>` và `--learning-rate <rate>`. Checkpoint được chọn theo CER trên tập validation cố định 512 dòng; CER cuối cùng được tính lại trên toàn bộ validation.
@@ -49,7 +49,7 @@ python3 test.py --data-dir data --variant bahdanau --seeds 42 123 2025 --output-
 ## Kết quả hiện có
 
 - **Task 2:** GRU + dot attention. Test mean ± std của ba seed: R²/NSE `0,8281 ± 0,0023`, MAE `20,31 ± 0,34`, RMSE `32,54 ± 0,22`.
-- **Task 3:** Bahdanau, seed 42. Trên 5.925 dòng validation: CER `5,22%`, WER `13,50%`. Trên 1.000 dòng test: CER `5,36%`, WER `13,44%`, line accuracy `35,8%`. Model, vocabulary và metrics hiện được lưu trong `outputs/task3_best_model/`.
+- **Task 3:** Bahdanau, seed 42, fine-tuned từ checkpoint tốt nhất trước đó. Trên 5.925 dòng validation: CER `4,79%`, WER `12,79%`. Trên 1.000 dòng test: CER `4,82%`, WER `12,58%`, line accuracy `38,1%`. Lượt fine-tune được dừng theo yêu cầu sau 12 epoch; checkpoint tốt nhất là epoch 4. Model, vocabulary, history và metrics được lưu trong `outputs/task3_best_model/`.
 
 Baseline Task 3 không attention có checkpoint và metrics đã lưu: validation CER `76,55%`, WER `100,13%`; test CER `76,21%`, WER `100,04%`. Đây là kết quả của một checkpoint, không phải mean của ba seed.
 
