@@ -9,7 +9,6 @@ import tensorflow as tf
 
 from config import IMG_H, IMG_W, MAX_LEN, SEED, VAL_RATIO
 
-# Token đặc biệt (Chương 8)
 PAD, BOS, EOS, UNK = 0, 1, 2, 3
 SPECIAL = ["<pad>", "<bos>", "<eos>", "<unk>"]
 
@@ -24,7 +23,6 @@ def load_split(data_dir, split, limit=0):
     for path in files:
         table = pq.read_table(path, columns=["image", "text"])
         images += table.column("image").combine_chunks().field("bytes").to_pylist()
-        # Chuẩn NFC để mỗi chữ có dấu chỉ có một cách mã hóa
         texts += [unicodedata.normalize("NFC", t or "") for t in table.column("text").to_pylist()]
         if limit and len(images) >= limit:
             return images[:limit], texts[:limit]
@@ -48,7 +46,6 @@ def load_train_val(data_dir, limit=0):
     return train, val
 
 
-# Từ điển ký tự: vocab là list, vị trí trong list chính là id của ký tự
 def build_vocab(texts, path):
     """Có vocab.json rồi thì dùng lại (để không làm hỏng trọng số đã train), chưa có thì tạo từ nhãn train."""
     if Path(path).exists():
@@ -83,7 +80,6 @@ def decode_ids(ids, vocab):
     return "".join(chars)
 
 
-# Tiền xử lý ảnh (Chương 5.1) và tăng cường dữ liệu (Chương 5.3, không lật ảnh vì chữ sẽ ngược)
 rotate = keras.layers.RandomRotation(2 / 360, fill_mode="constant", seed=SEED, dtype="float32")
 
 
@@ -94,19 +90,17 @@ def load_image(image_bytes, augment=False):
         image = tf.image.random_brightness(image, 0.1)
         image = tf.image.random_contrast(image, 0.8, 1.2)
         image = tf.clip_by_value(image, 0.0, 1.0)
-    image = 1.0 - image  # đảo màu: nền = 0, nên pad bằng 0 cũng là pad nền
+    image = 1.0 - image
 
-    # Resize về cao 64, giữ tỉ lệ; ảnh quá dài thì nén ngang cho vừa IMG_W
     h = tf.cast(tf.shape(image)[0], tf.float32)
     w = tf.cast(tf.shape(image)[1], tf.float32)
     new_w = w * IMG_H / h
     if augment:
-        new_w = new_w * tf.random.uniform([], 0.8, 1.2)  # co giãn ngang
+        new_w = new_w * tf.random.uniform([], 0.8, 1.2)
     new_w = tf.cast(tf.clip_by_value(tf.round(new_w), 1.0, IMG_W), tf.int32)
     image = tf.image.resize(image, [IMG_H, new_w], antialias=True)
 
     if augment:
-        # Mỗi phép chỉ áp dụng cho khoảng 50% số ảnh
         if tf.random.uniform([]) < 0.5:
             image = rotate(image, training=True)
         if tf.random.uniform([]) < 0.5:
@@ -118,18 +112,18 @@ def load_image(image_bytes, augment=False):
     return image
 
 
-def make_dataset(images, labels, batch_size, training=False):
+def make_dataset(images, labels, batch_size, training=False, seed=SEED):
     """Dataset cho model.fit: ((ảnh, đầu vào decoder), nhãn đích).
 
     Teacher forcing (Chương 8): đầu vào decoder = nhãn bỏ token cuối, đích = nhãn bỏ <bos>.
     """
     ds = tf.data.Dataset.from_tensor_slices((images, labels))
     if training:
-        ds = ds.shuffle(len(images), seed=SEED)
+        ds = ds.shuffle(len(images), seed=seed)
     ds = ds.map(lambda img, y: ((load_image(img, training), y[:-1]), y[1:]),
                 num_parallel_calls=tf.data.AUTOTUNE)
     if not training:
-        ds = ds.cache()  # val không augment nên giữ lại trong RAM sau epoch đầu
+        ds = ds.cache()
     return ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
 
 

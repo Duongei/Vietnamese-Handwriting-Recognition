@@ -5,3 +5,4 @@ pandas>=2.0
 pyarrow>=14
 matplotlib>=3.7
 pillow>=10
+ucimlrepo

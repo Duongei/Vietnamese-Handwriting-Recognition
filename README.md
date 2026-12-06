@@ -1,82 +1,48 @@
-# Task 3 – Nhận dạng dòng chữ viết tay tiếng Việt (Image-to-Sequence)
+# Final Project: Task 2 và Task 3
 
-Đầu vào là ảnh một dòng chữ viết tay, đầu ra là chuỗi ký tự của dòng đó.
-Dataset: [5CD-AI/VietHTR-Line](https://huggingface.co/datasets/5CD-AI/VietHTR-Line), 59.247 ảnh train và 1.000 ảnh test, giấy phép CC BY-NC-ND 4.0.
+Project triển khai Task 2 (dự báo chuỗi thời gian) và Task 3 (nhận dạng chữ viết tay).
 
-Mô hình: CNN kiểu VGG + BiLSTM làm encoder, LSTM + Bahdanau attention làm decoder, viết bằng Keras (TensorFlow 2).
+## Kiến trúc tốt nhất
 
-## Các file
+- **Task 2:** GRU Encoder–Decoder với dot-product cross-attention, dự báo 5 giá trị `pm2.5` tiếp theo từ 12 bước lịch sử. Kiến trúc được chọn theo pooled validation RMSE.
+- **Task 3:** CNN kiểu VGG trích xuất đặc trưng ảnh, BiLSTM encoder, LSTM decoder và additive Bahdanau cross-attention. Decoder dùng trạng thái hiện tại làm query và đặc trưng encoder làm key/value. Kiến trúc được chọn theo validation CER.
 
-| File | Nội dung | Kiến thức lecture |
-| --- | --- | --- |
-| `config.py` | Siêu tham số, tham số dòng lệnh dùng chung | – |
-| `data.py` | Đọc Parquet, chia train/val, từ điển ký tự, tiền xử lý và tăng cường ảnh, `tf.data` | Ch.1, 3.2, 5.1, 5.3, 8 |
-| `model.py` | Encoder, decoder, 4 kiểu attention, loss, giải mã greedy và beam search | Ch.2.2, 3.2, 4.3, 5.2, 7, 8, 9 |
-| `train.py` | Huấn luyện, lưu trọng số tốt nhất theo CER val, chấm toàn bộ tập val | Ch.2.2, 4.3, 7 |
-| `test.py` | Chấm tập test: CER, WER, line accuracy, CER không dấu (greedy và beam 3) | Ch.8 |
-| `eda.py` | Thống kê và hình cho mục 3.1 của báo cáo | Ch.1 |
-| `visualize.py` | Learning curve, ảnh dự đoán, heatmap attention | Ch.9 |
-| `compare.py` | Gom kết quả các biến thể thành bảng và biểu đồ CER | – |
+Trong [model.py](model.py), `build_models` mặc định dùng Bahdanau. Các biến thể attention khác vẫn được giữ để đọc/đánh giá checkpoint cũ; lệnh train và test mặc định dùng kiến trúc tốt nhất.
 
-## Biến thể attention
+## Task 2: Dự báo chuỗi thời gian
 
-Chọn bằng `--variant` (mặc định `bahdanau`). Kết quả mỗi biến thể nằm trong `outputs/<variant>/`.
+[`task2_seq2seq.py`](task2_seq2seq.py) tải Beijing PM2.5 từ UCI bằng `ucimlrepo` (dataset ID 381; cần Internet ở lần chạy đầu). Chạy mô hình tốt nhất trên ba seed:
 
-| `--variant` | Decoder dùng gì | Vai trò |
-| --- | --- | --- |
-| `bahdanau` | Attention cộng: v·tanh(W_q·s + W_k·h) | Mô hình chính, đã train 22 epoch |
-| `none` | Chỉ trạng thái cuối của encoder (Seq2Seq, Ch.8) | Tùy chọn, để thấy tác dụng của attention |
-| `luong` | Attention tích vô hướng, giống `LSTM_attention.py` | Tùy chọn |
-| `multihead` | `MultiHeadAttention` 4 head, giống `LSTM_MultiHeadAttention.py` | Tùy chọn |
-
-## Thứ tự chạy
-
-```
-eda.py → train.py → test.py → visualize.py → compare.py
+```bash
+python3 task2_seq2seq.py --evaluate-test
 ```
 
-`DATA` là thư mục chứa `train-*.parquet` và `test-*.parquet` (hoặc thư mục cha có thư mục con `data/`).
+Kết quả gồm R², NSE, MAE và RMSE theo từng horizon và dữ liệu gộp. Checkpoint và history được lưu trong `outputs/task2/gru_dot/seed_<seed>/`.
 
-1. Cài đặt: `pip install -r requirements.txt`
-2. Chạy thử vài phút để kiểm tra môi trường (ghi vào thư mục riêng để không đè kết quả thật):
-   `python train.py --data-dir DATA --output-dir outputs_smoke --limit 256 --epochs 1`
-3. EDA: `python eda.py --data-dir DATA` → `outputs/eda/`
-4. Train: `python train.py --data-dir DATA` → `outputs/vocab.json`, `outputs/bahdanau/best.weights.h5`, `history.csv`, `val_metrics.json`, `val_predictions.csv`
-5. Test (chạy một lần ở cuối): `python test.py --data-dir DATA` → `test_metrics.json`, `test_metrics_beam3.json` và file dự đoán tương ứng
-6. Vẽ hình: `python visualize.py --data-dir DATA` → `outputs/bahdanau/figures/`
+## Task 3: Nhận dạng chữ viết tay
 
-7. (Tùy chọn) Biến thể khác: lặp bước 4 đến 6 với `--variant none` (hoặc `luong`, `multihead`), rồi `python compare.py` → `outputs/comparison.csv`, `comparison.md`, `comparison_cer.png`
+Dataset [VietHTR-Line](https://huggingface.co/datasets/5CD-AI/VietHTR-Line) cần có trong `data/`.
 
-Đã có `outputs/` (trọng số 22 epoch) thì bỏ qua bước 4, chạy thẳng bước 5 và 6.
-
-## Cấu hình train và tăng tốc
-
-Mô hình đã nộp được train 22 epoch, batch 32, không bật mixed precision. Đây cũng là mặc định của `train.py`.
-Nếu train lại trên GPU và muốn nhanh hơn:
-
-```
-python train.py --data-dir DATA --batch-size 64 --mixed-precision
+```bash
+pip install -r requirements.txt
+python3 train.py --data-dir data --variant bahdanau --seed 42
+python3 test.py --data-dir data --variant bahdanau
 ```
 
-Cách này nhanh hơn trên T4 nhưng kết quả có thể lệch đôi chút so với bản đã nộp.
-Sau mỗi epoch, CER chỉ được tính trên 512 ảnh val (`CER_SAMPLES` trong `config.py`) vì giải mã từng ký tự rất chậm.
-Tập val không tăng cường nên được cache trong RAM (khoảng 1,5 GB) sau epoch đầu.
+Training mặc định dừng sau 10 epoch liên tiếp không có CER validation tốt hơn (tối đa 1.000 epoch). Để tiếp tục fine-tune từ một checkpoint, thêm `--initial-weights <checkpoint>` và `--learning-rate <rate>`. Checkpoint được chọn theo CER trên tập validation cố định 512 dòng; CER cuối cùng được tính lại trên toàn bộ validation.
 
-## Chỉ số đánh giá
+Có thể train độc lập ba seed bằng cách đặt `--output-dir` riêng cho mỗi seed:
 
-Ký tự là nhãn rời rạc nên R², NSE, MAE, RMSE không có ý nghĩa với bài toán này. Project dùng:
+```bash
+for seed in 42 123 2025; do
+    python3 train.py --data-dir data --variant bahdanau --seed "$seed" --output-dir "outputs/seeds/seed_$seed"
+done
+python3 test.py --data-dir data --variant bahdanau --seeds 42 123 2025 --output-dir outputs/seeds
+```
 
-- **CER** = (S + D + I) / N trên ký tự (thay, xóa, chèn so với số ký tự của nhãn). Chỉ số chính, càng thấp càng tốt.
-- **WER**: như CER nhưng trên từ.
-- **Line accuracy**: tỉ lệ dòng đoán đúng hoàn toàn.
-- **CER không dấu**: CER sau khi bỏ dấu tiếng Việt, cho biết phần lỗi do dấu.
+## Kết quả hiện có
 
-## Kết quả
+- **Task 2:** GRU + dot attention. Test mean ± std của ba seed: R²/NSE `0,8281 ± 0,0023`, MAE `20,31 ± 0,34`, RMSE `32,54 ± 0,22`.
+- **Task 3:** Bahdanau, seed 42. Trên 5.925 dòng validation: CER `5,22%`, WER `13,50%`. Trên 1.000 dòng test: CER `5,36%`, WER `13,44%`, line accuracy `35,8%`. Model, vocabulary và metrics hiện được lưu trong `outputs/task3_best_model/`.
 
-Trên tập test, beam search width 3: CER 4,95%, WER 12,8%, line accuracy 37,4%.
-
-## Chia dữ liệu
-
-- Test giữ nguyên 1.000 ảnh chính thức.
-- Lấy ngẫu nhiên 10% tập train chính thức (seed 42) làm validation: 53.322 ảnh train, 5.925 ảnh val.
-- Từ điển ký tự xây từ nhãn train, lưu ở `outputs/vocab.json`.
+Task 2 báo cáo R², NSE, MAE và RMSE. Task 3 báo cáo CER, WER và line accuracy; các metric bổ sung trên độ dài chuỗi không đo độ đúng ký tự.

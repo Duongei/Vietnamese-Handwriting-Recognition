@@ -6,9 +6,6 @@ from keras import layers, ops
 from config import DEC_UNITS, DROPOUT, EMBED_DIM, ENC_UNITS, IMG_H, IMG_W, MAX_LEN, NUM_HEADS
 from data import BOS, EOS, PAD, decode_ids
 
-# Lưu ý: giữ nguyên thứ tự tạo lớp và tên lớp để nạp được best.weights.h5 đã train 22 epoch.
-
-
 def build_models(vocab_size, variant="bahdanau"):
     """Trả về 3 mô hình dùng chung trọng số:
     train_model   : (ảnh, chuỗi vào decoder) -> xác suất ký tự, dùng cho model.fit
@@ -21,8 +18,6 @@ def build_models(vocab_size, variant="bahdanau"):
     luong     : attention tích vô hướng, giống LSTM_attention.py
     multihead : MultiHeadAttention 4 head, giống LSTM_MultiHeadAttention.py
     """
-    # Encoder, Chương 5.1-5.2: 4 khối Conv 3x3 + BatchNorm + ReLU + MaxPool kiểu VGG.
-    # Hai khối sau chỉ pool theo chiều cao để giữ độ phân giải ngang.
     images = keras.Input((IMG_H, IMG_W, 1), name="image")
     x = images
     for filters, n_conv, pool in [(64, 1, (2, 2)), (128, 1, (2, 2)), (256, 2, (2, 1)), (512, 2, (2, 1))]:
@@ -32,20 +27,17 @@ def build_models(vocab_size, variant="bahdanau"):
             x = layers.ReLU()(x)
         x = layers.MaxPooling2D(pool)(x)
 
-    # (batch, 4, 256, 512) -> (batch, 256, 4 * 512): mỗi cột theo chiều ngang là một bước thời gian
     x = layers.Permute((2, 1, 3))(x)
     x = layers.Reshape((x.shape[1], x.shape[2] * x.shape[3]))(x)
     x = layers.Dense(DEC_UNITS, activation="relu")(x)
     x = layers.Dropout(DROPOUT)(x)
 
-    # Chương 7-8: BiLSTM đọc chuỗi đặc trưng, trạng thái cuối hai chiều ghép lại làm trạng thái đầu của decoder
     enc_seq, fh, fc, bh, bc = layers.Bidirectional(
         layers.LSTM(ENC_UNITS, return_sequences=True, return_state=True), name="encoder_bilstm")(x)
     state_h = layers.Concatenate(name="init_h")([fh, bh])
     state_c = layers.Concatenate(name="init_c")([fc, bc])
     encoder_model = keras.Model(images, [enc_seq, state_h, state_c], name="encoder")
 
-    # Decoder, Chương 8: LSTM sinh từng ký tự
     embedding = layers.Embedding(vocab_size, EMBED_DIM, name="char_embedding")
     decoder_lstm = layers.LSTM(DEC_UNITS, return_sequences=True, return_state=True, name="decoder_lstm")
     if variant == "bahdanau":
@@ -58,7 +50,6 @@ def build_models(vocab_size, variant="bahdanau"):
         attention = layers.MultiHeadAttention(NUM_HEADS, DEC_UNITS // NUM_HEADS, name="attention")
     combine = layers.Dense(DEC_UNITS, activation="tanh", name="combine")
     dropout = layers.Dropout(DROPOUT)
-    # Chương 3.2: softmax trên từ điển; để float32 cho ổn định khi bật mixed precision
     classifier = layers.Dense(vocab_size, activation="softmax", name="char_probs", dtype="float32")
 
     def decode(tokens, enc_seq, h, c):
@@ -66,13 +57,12 @@ def build_models(vocab_size, variant="bahdanau"):
         if variant == "none":
             return [classifier(dropout(dec_seq)), h, c]
         if variant == "bahdanau":
-            # query = W_q s_t, value = h_i, key = W_k h_i
             context, scores = attention([w_q(dec_seq), enc_seq, w_k(enc_seq)], return_attention_scores=True)
         elif variant == "luong":
             context, scores = attention([dec_seq, enc_seq], return_attention_scores=True)
         else:
             context, scores = attention(dec_seq, enc_seq, return_attention_scores=True)
-            scores = ops.mean(scores, axis=1)  # trung bình các head
+            scores = ops.mean(scores, axis=1)
         mixed = combine(layers.Concatenate()([dec_seq, context]))
         return [classifier(dropout(mixed)), h, c, scores]
 
@@ -84,8 +74,12 @@ def build_models(vocab_size, variant="bahdanau"):
     step_enc = keras.Input(enc_seq.shape[1:], name="encoder_seq")
     step_h = keras.Input((DEC_UNITS,), name="h")
     step_c = keras.Input((DEC_UNITS,), name="c")
-    decoder_model = keras.Model([step_token, step_enc, step_h, step_c],
-                                decode(step_token, step_enc, step_h, step_c), name="decoder_step")
+    dec_outputs = decode(step_token, step_enc, step_h, step_c)
+    if variant == "none":
+        decoder_inputs = [step_token, step_h, step_c]
+    else:
+        decoder_inputs = [step_token, step_enc, step_h, step_c]
+    decoder_model = keras.Model(decoder_inputs, dec_outputs, name="decoder_step")
     return train_model, encoder_model, decoder_model
 
 
@@ -104,7 +98,6 @@ def masked_accuracy(y_true, y_pred):
     return ops.sum(correct) / ops.maximum(ops.sum(mask), 1.0)
 
 
-# Giải mã (Chương 8: greedy và beam search)
 def greedy_decode(encoder_model, decoder_model, images, max_len):
     """Mỗi bước chọn ký tự có xác suất cao nhất, chạy cả batch.
 
@@ -115,9 +108,12 @@ def greedy_decode(encoder_model, decoder_model, images, max_len):
     finished = np.zeros(images.shape[0], dtype=bool)
     ids, attentions = [], []
     for _ in range(max_len):
-        outputs = decoder_model([tokens, enc_seq, h, c], training=False)
+        if len(decoder_model.inputs) == 3:
+            outputs = decoder_model([tokens, h, c], training=False)
+        else:
+            outputs = decoder_model([tokens, enc_seq, h, c], training=False)
         probs, h, c = outputs[:3]
-        tokens = tf.argmax(probs, axis=-1, output_type=tf.int32)  # (B, 1)
+        tokens = tf.argmax(probs, axis=-1, output_type=tf.int32)
         ids.append(tokens.numpy()[:, 0])
         if len(outputs) == 4:
             attentions.append(outputs[3].numpy()[:, 0])
@@ -133,14 +129,17 @@ def beam_search(encoder_model, decoder_model, image, max_len, beam_width=3, alph
     Điểm = tổng log P / độ dài^alpha để không thiên vị chuỗi ngắn.
     """
     enc_seq, h, c = encoder_model(image, training=False)
-    beams = [([], 0.0, h, c)]  # (id đã sinh, tổng log P, h, c)
+    beams = [([], 0.0, h, c)]
     done = []
     for _ in range(max_len):
         tokens = tf.constant([[ids[-1] if ids else BOS] for ids, _, _, _ in beams])
         enc = tf.repeat(enc_seq, len(beams), axis=0)
         hs = tf.concat([b[2] for b in beams], axis=0)
         cs = tf.concat([b[3] for b in beams], axis=0)
-        probs, new_h, new_c = decoder_model([tokens, enc, hs, cs], training=False)[:3]
+        if len(decoder_model.inputs) == 3:
+            probs, new_h, new_c = decoder_model([tokens, hs, cs], training=False)[:3]
+        else:
+            probs, new_h, new_c = decoder_model([tokens, enc, hs, cs], training=False)[:3]
         log_probs = np.log(probs.numpy()[:, 0] + 1e-12)
 
         candidates = []
