@@ -6,8 +6,7 @@ IMG_H, IMG_W = 64, 1024
 MAX_LEN = 160
 MAX_DECODE_LEN = 200
 
-VARIANTS = ["multihead", "luong", "bahdanau", "none"]
-NUM_HEADS = 4
+VARIANTS = ["bahdanau", "none"]
 EMBED_DIM = 128
 ENC_UNITS = 128
 DEC_UNITS = 256
@@ -23,10 +22,9 @@ CER_SAMPLES = 512
 
 
 def get_parser():
-    """Tham số dòng lệnh dùng chung cho mọi script."""
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Train or evaluate Vietnamese handwriting models.")
     parser.add_argument("--data-dir", required=True, help="Thư mục chứa train-*.parquet và test-*.parquet")
-    parser.add_argument("--output-dir", default="outputs")
+    parser.add_argument("--output-dir", default="outputs/task3")
     parser.add_argument("--variant", choices=VARIANTS, default="bahdanau")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--limit", type=int, default=0, help="Chỉ lấy N mẫu mỗi tập để chạy thử, 0 = dùng hết")

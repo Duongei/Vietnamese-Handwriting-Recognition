@@ -1,56 +1,62 @@
-# Final Project: Task 2 và Task 3
+# Final Project: Task 2 and Task 3
 
-Project triển khai Task 2 (dự báo chuỗi thời gian) và Task 3 (nhận dạng chữ viết tay).
+The project contains the forecasting and handwriting-recognition models reported in the final assignment.
 
-## Kiến trúc tốt nhất
+## Architectures
 
-- **Task 2:** GRU Encoder–Decoder với dot-product cross-attention, dự báo 5 giá trị `pm2.5` tiếp theo từ 12 bước lịch sử. Kiến trúc được chọn theo pooled validation RMSE.
-- **Task 3:** CNN kiểu VGG trích xuất đặc trưng ảnh, BiLSTM encoder, LSTM decoder và additive Bahdanau cross-attention. Decoder dùng trạng thái hiện tại làm query và đặc trưng encoder làm key/value. Kiến trúc được chọn theo validation CER.
+| Task | Model | Comparison |
+| --- | --- | --- |
+| PM2.5 forecasting | GRU encoder (16) → GRU decoder (16) → optional dot-product attention → Dense(16, ReLU) → Dense(1) | GRU without attention; persistence forecast |
+| Handwriting recognition | 6 Conv3×3 + BN/ReLU → BiLSTM encoder (2 × 128) → LSTM decoder (256) → Bahdanau attention → Dense(256, tanh) → character softmax (404) | Same network without attention |
 
-Trong [model.py](model.py), `build_models` mặc định dùng Bahdanau. Các biến thể attention khác vẫn được giữ để đọc/đánh giá checkpoint cũ; lệnh train và test mặc định dùng kiến trúc tốt nhất.
+Task 2 uses 12 hourly steps with 11 features to predict the next five PM2.5 values. Task 3 uses 64 × 1024 grayscale line images and a 404-token output vocabulary. `model.py` exposes only the Bahdanau model and its no-attention control.
 
-## Task 2: Dự báo chuỗi thời gian
+## Run
 
-[`task2_seq2seq.py`](task2_seq2seq.py) tải Beijing PM2.5 từ UCI bằng `ucimlrepo` (dataset ID 381; cần Internet ở lần chạy đầu). Chạy mô hình tốt nhất trên ba seed:
+Install dependencies with `pip install -r requirements.txt`. The VietHTR-Line Parquet files should be in `data/`.
 
-```bash
-python3 task2_seq2seq.py --evaluate-test
-```
-
-Kết quả gồm R², NSE, MAE và RMSE theo từng horizon và dữ liệu gộp. Checkpoint và history được lưu trong `outputs/task2/gru_dot/seed_<seed>/`.
-
-## Task 3: Nhận dạng chữ viết tay
-
-Dataset [VietHTR-Line](https://huggingface.co/datasets/5CD-AI/VietHTR-Line) cần có trong `data/`.
+Train and evaluate the Task 3 model (outputs go to `outputs/task3/bahdanau/` by default):
 
 ```bash
-pip install -r requirements.txt
 python3 train.py --data-dir data --variant bahdanau --seed 42
-python3 test.py --data-dir data --variant bahdanau --output-dir outputs/task3_best_model
+python3 test.py --data-dir data --variant bahdanau
 ```
 
-Training mặc định dừng sau 10 epoch liên tiếp không có CER validation tốt hơn (tối đa 1.000 epoch). Để tiếp tục fine-tune từ một checkpoint, thêm `--initial-weights <checkpoint>` và `--learning-rate <rate>`. Checkpoint được chọn theo CER trên tập validation cố định 512 dòng; CER cuối cùng được tính lại trên toàn bộ validation.
+Train the no-attention control with `--variant none`; its outputs go to `outputs/task3/none/`. Training selects checkpoints by CER on a fixed 512-line validation sample; final validation metrics are computed over the full validation split.
 
-Để chạy baseline không attention đã có trong code:
+Train and evaluate both Task 2 variants on three seeds:
 
 ```bash
-python3 test.py --data-dir data --variant none
+python3 task2_seq2seq.py --attention dot none --evaluate-test
 ```
 
-Có thể train độc lập ba seed bằng cách đặt `--output-dir` riêng cho mỗi seed:
+The comparison uses the same GRU encoder-decoder with and without dot attention, plus persistence as a non-neural baseline. This command fetches the Beijing PM2.5 dataset (UCI dataset 381) and needs an Internet connection on first use.
+
+## Reported comparisons
+
+Task 2 metrics are pooled over the five forecast horizons. Both GRU variants are reported as mean ± standard deviation over three seeds; persistence is a fixed baseline. Task 2 artifacts are stored under `outputs/task2/`, separately from Task 3.
+
+| Metric | GRU + dot attention | GRU without attention | Persistence |
+| --- | ---: | ---: | ---: |
+| R² / NSE | 0.8283 ± 0.0026 | 0.8229 ± 0.0076 | 0.7723 |
+| MAE (µg/m³) | 20.32 ± 0.37 | 20.53 ± 0.76 | 22.00 |
+| RMSE (µg/m³) | 32.52 ± 0.24 | 33.02 ± 0.72 | 37.45 |
+
+Task 3 is evaluated with greedy decoding. Each model was trained once with seed 42.
+
+| Model | Validation CER | Validation WER | Test CER | Test WER | Test line accuracy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bahdanau attention | 4.79% | 12.79% | 4.82% | 12.58% | 38.1% |
+| No attention | 76.55% | 100.13% | 76.21% | 100.04% | 0.0% |
+
+Regenerate these comparison tables with `python3 compare.py`. When all evaluation metrics are present under `outputs/task2/` and `outputs/task3/`, the script refreshes the tables from them; otherwise, it uses the tracked snapshots in `results/task2/` and `results/task3/`.
+
+All generated files are grouped by task: `outputs/task2/` contains the GRU-dot, GRU-no-attention and persistence results plus Task 2 figures; `outputs/task3/` contains the Bahdanau and no-attention results plus Task 3 figures.
+
+## Recreate report figures
 
 ```bash
-for seed in 42 123 2025; do
-    python3 train.py --data-dir data --variant bahdanau --seed "$seed" --output-dir "outputs/seeds/seed_$seed"
-done
-python3 test.py --data-dir data --variant bahdanau --seeds 42 123 2025 --output-dir outputs/seeds
+python3 report_figures.py --data-dir data
 ```
 
-## Kết quả hiện có
-
-- **Task 2:** GRU + dot attention. Test mean ± std của ba seed: R²/NSE `0,8281 ± 0,0023`, MAE `20,31 ± 0,34`, RMSE `32,54 ± 0,22`.
-- **Task 3:** Bahdanau, seed 42, fine-tuned từ checkpoint tốt nhất trước đó. Trên 5.925 dòng validation: CER `4,79%`, WER `12,79%`. Trên 1.000 dòng test: CER `4,82%`, WER `12,58%`, line accuracy `38,1%`. Lượt fine-tune được dừng theo yêu cầu sau 12 epoch; checkpoint tốt nhất là epoch 4. Model, vocabulary, history và metrics được lưu trong `outputs/task3_best_model/`.
-
-Baseline Task 3 không attention có checkpoint và metrics đã lưu: validation CER `76,55%`, WER `100,13%`; test CER `76,21%`, WER `100,04%`. Đây là kết quả của một checkpoint, không phải mean của ba seed.
-
-Task 2 báo cáo R², NSE, MAE và RMSE. Task 3 báo cáo CER, WER và line accuracy; các metric bổ sung trên độ dài chuỗi không đo độ đúng ký tự.
+Task 2 figures are saved to `outputs/task2/figures/`; Task 3 figures are saved to `outputs/task3/figures/`. The PM2.5 split plot fetches the UCI data; use `--skip-pm25` to regenerate the other figures offline.

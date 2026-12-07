@@ -3,24 +3,19 @@ import numpy as np
 import tensorflow as tf
 from keras import layers, ops
 
-from config import DEC_UNITS, DROPOUT, EMBED_DIM, ENC_UNITS, IMG_H, IMG_W, MAX_LEN, NUM_HEADS
+from config import DEC_UNITS, DROPOUT, EMBED_DIM, ENC_UNITS, IMG_H, IMG_W, MAX_LEN
 from data import BOS, EOS, PAD, decode_ids
 
-def build_models(vocab_size, variant="bahdanau"):
-    """Trả về 3 mô hình dùng chung trọng số:
-    train_model   : (ảnh, chuỗi vào decoder) -> xác suất ký tự, dùng cho model.fit
-    encoder_model : ảnh -> (chuỗi encoder, h0, c0)
-    decoder_model : (ký tự trước, chuỗi encoder, h, c) -> (xác suất, h, c[, attention]), giải mã từng bước
+CNN_BLOCKS = ((64, 1, (2, 2)), (128, 1, (2, 2)), (256, 2, (2, 1)), (512, 2, (2, 1)))
 
-    variant (Chương 9):
-    none      : không attention, chỉ dùng trạng thái cuối của encoder (Seq2Seq Chương 8)
-    bahdanau  : attention cộng, score = v^T tanh(W_q s_t + W_k h_i), mô hình chính
-    luong     : attention tích vô hướng, giống LSTM_attention.py
-    multihead : MultiHeadAttention 4 head, giống LSTM_MultiHeadAttention.py
-    """
+
+def build_models(vocab_size, variant="bahdanau"):
+    if variant not in {"bahdanau", "none"}:
+        raise ValueError(f"Unsupported Task 3 model: {variant}")
+
     images = keras.Input((IMG_H, IMG_W, 1), name="image")
     x = images
-    for filters, n_conv, pool in [(64, 1, (2, 2)), (128, 1, (2, 2)), (256, 2, (2, 1)), (512, 2, (2, 1))]:
+    for filters, n_conv, pool in CNN_BLOCKS:
         for _ in range(n_conv):
             x = layers.Conv2D(filters, 3, padding="same", use_bias=False)(x)
             x = layers.BatchNormalization()(x)
@@ -44,10 +39,6 @@ def build_models(vocab_size, variant="bahdanau"):
         w_q = layers.Dense(DEC_UNITS, use_bias=False, name="attention_Wq")
         w_k = layers.Dense(DEC_UNITS, use_bias=False, name="attention_Wk")
         attention = layers.AdditiveAttention(name="attention")
-    elif variant == "luong":
-        attention = layers.Attention(name="attention")
-    elif variant == "multihead":
-        attention = layers.MultiHeadAttention(NUM_HEADS, DEC_UNITS // NUM_HEADS, name="attention")
     combine = layers.Dense(DEC_UNITS, activation="tanh", name="combine")
     dropout = layers.Dropout(DROPOUT)
     classifier = layers.Dense(vocab_size, activation="softmax", name="char_probs", dtype="float32")
@@ -56,13 +47,10 @@ def build_models(vocab_size, variant="bahdanau"):
         dec_seq, h, c = decoder_lstm(embedding(tokens), initial_state=[h, c])
         if variant == "none":
             return [classifier(dropout(dec_seq)), h, c]
-        if variant == "bahdanau":
-            context, scores = attention([w_q(dec_seq), enc_seq, w_k(enc_seq)], return_attention_scores=True)
-        elif variant == "luong":
-            context, scores = attention([dec_seq, enc_seq], return_attention_scores=True)
-        else:
-            context, scores = attention(dec_seq, enc_seq, return_attention_scores=True)
-            scores = ops.mean(scores, axis=1)
+        context, scores = attention(
+            [w_q(dec_seq), enc_seq, w_k(enc_seq)],
+            return_attention_scores=True,
+        )
         mixed = combine(layers.Concatenate()([dec_seq, context]))
         return [classifier(dropout(mixed)), h, c, scores]
 
@@ -71,20 +59,20 @@ def build_models(vocab_size, variant="bahdanau"):
     train_model = keras.Model([images, dec_tokens], probs, name=f"htr_{variant}")
 
     step_token = keras.Input((1,), dtype="int32", name="prev_token")
-    step_enc = keras.Input(enc_seq.shape[1:], name="encoder_seq")
     step_h = keras.Input((DEC_UNITS,), name="h")
     step_c = keras.Input((DEC_UNITS,), name="c")
-    dec_outputs = decode(step_token, step_enc, step_h, step_c)
     if variant == "none":
         decoder_inputs = [step_token, step_h, step_c]
+        dec_outputs = decode(step_token, enc_seq, step_h, step_c)
     else:
+        step_enc = keras.Input(enc_seq.shape[1:], name="encoder_seq")
         decoder_inputs = [step_token, step_enc, step_h, step_c]
+        dec_outputs = decode(step_token, step_enc, step_h, step_c)
     decoder_model = keras.Model(decoder_inputs, dec_outputs, name="decoder_step")
     return train_model, encoder_model, decoder_model
 
 
 def masked_loss(y_true, y_pred):
-    """Cross-entropy (Chương 3.2), bỏ qua các vị trí <pad>."""
     loss = keras.losses.sparse_categorical_crossentropy(y_true, y_pred)
     mask = ops.cast(ops.not_equal(y_true, PAD), loss.dtype)
     return ops.sum(loss * mask) / ops.maximum(ops.sum(mask), 1.0)
@@ -99,10 +87,6 @@ def masked_accuracy(y_true, y_pred):
 
 
 def greedy_decode(encoder_model, decoder_model, images, max_len):
-    """Mỗi bước chọn ký tự có xác suất cao nhất, chạy cả batch.
-
-    Trả về (id (B, bước), attention (B, bước, T)); attention là None với biến thể none.
-    """
     enc_seq, h, c = encoder_model(images, training=False)
     tokens = tf.fill([images.shape[0], 1], BOS)
     finished = np.zeros(images.shape[0], dtype=bool)
@@ -124,10 +108,6 @@ def greedy_decode(encoder_model, decoder_model, images, max_len):
 
 
 def beam_search(encoder_model, decoder_model, image, max_len, beam_width=3, alpha=0.7):
-    """Giữ beam_width chuỗi tốt nhất ở mỗi bước, chạy từng ảnh (1, H, W, 1).
-
-    Điểm = tổng log P / độ dài^alpha để không thiên vị chuỗi ngắn.
-    """
     enc_seq, h, c = encoder_model(image, training=False)
     beams = [([], 0.0, h, c)]
     done = []
@@ -162,7 +142,6 @@ def beam_search(encoder_model, decoder_model, image, max_len, beam_width=3, alph
 
 
 def predict_texts(encoder_model, decoder_model, image_ds, vocab, max_len, beam_width=1):
-    """Dự đoán văn bản cho cả dataset ảnh. beam_width = 1 là greedy."""
     texts = []
     for images in image_ds:
         if beam_width == 1:

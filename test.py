@@ -11,7 +11,6 @@ from model import build_models, predict_texts
 
 
 def edit_distance(ref, hyp):
-    """Khoảng cách Levenshtein: số phép thay, xóa, chèn ít nhất để biến hyp thành ref."""
     prev = list(range(len(hyp) + 1))
     for i, r in enumerate(ref, start=1):
         cur = [i]
@@ -29,7 +28,6 @@ def remove_diacritics(text):
 
 
 def scores(refs, preds):
-    """CER, WER (càng thấp càng tốt), độ chính xác cả dòng, CER khi bỏ dấu tiếng Việt."""
     def error_rate(pairs):
         return sum(edit_distance(r, p) for r, p in pairs) / max(sum(len(r) for r, _ in pairs), 1)
 
@@ -52,7 +50,6 @@ def scores(refs, preds):
 
 
 def save_results(folder, split, refs, preds, suffix=""):
-    """Lưu <split>_metrics<suffix>.json và <split>_predictions<suffix>.csv."""
     result = scores(refs, preds)
     df = pd.DataFrame({"reference": refs, "prediction": preds})
     df["cer"] = [edit_distance(r, p) / max(len(r), 1) for r, p in zip(refs, preds)]
@@ -76,7 +73,7 @@ def main():
     for seed in args.seeds or [None]:
         args.output_dir = root if seed is None else root / f"seed_{seed}"
         folder = run_dir(args)
-        vocab = load_vocab(Path(args.output_dir) / "vocab.json")
+        vocab = load_vocab(folder / "vocab.json")
         train_model, encoder_model, decoder_model = build_models(len(vocab), args.variant)
         train_model.load_weights(folder / "best.weights.h5")
 

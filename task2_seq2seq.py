@@ -9,6 +9,7 @@ from keras import layers
 from ucimlrepo import fetch_ucirepo
 
 N_STEPS, N_PRED = 12, 5
+GRU_UNITS = 16
 NUMERIC = ["pm2.5", "DEWP", "TEMP", "PRES", "Iws", "Is", "Ir"]
 
 
@@ -38,85 +39,31 @@ def scores(actual, predicted):
     }
 
 
-def build_model(input_shape, cell="gru", attention="dot"):
-    """Build a recurrent Seq2Seq model or a small Transformer Encoder–Decoder."""
+def build_model(input_shape, attention="dot"):
+    if attention not in {"dot", "none"}:
+        raise ValueError(f"Unsupported attention variant: {attention}")
+
     inputs = keras.Input(shape=input_shape)
-
-    if cell == "transformer":
-        width, heads = 32, 4
-        positions_in = layers.Embedding(input_shape[0], width)(keras.ops.arange(input_shape[0]))
-        encoded = layers.Dense(width)(inputs) + positions_in
-        for _ in range(2):
-            attended = layers.MultiHeadAttention(heads, width // heads)(encoded, encoded)
-            encoded = layers.LayerNormalization()(encoded + attended)
-            feed_forward = layers.Dense(width * 2, activation="relu")(encoded)
-            feed_forward = layers.Dense(width)(feed_forward)
-            encoded = layers.LayerNormalization()(encoded + feed_forward)
-
-        positions_out = layers.Embedding(N_PRED, width)(keras.ops.arange(N_PRED))
-        summary = layers.GlobalAveragePooling1D()(encoded)
-        decoded = layers.RepeatVector(N_PRED)(summary) + positions_out
-        for _ in range(2):
-            attended = layers.MultiHeadAttention(heads, width // heads)(decoded, decoded)
-            decoded = layers.LayerNormalization()(decoded + attended)
-            context = layers.MultiHeadAttention(heads, width // heads)(decoded, encoded)
-            decoded = layers.LayerNormalization()(decoded + context)
-            feed_forward = layers.Dense(width * 2, activation="relu")(decoded)
-            feed_forward = layers.Dense(width)(feed_forward)
-            decoded = layers.LayerNormalization()(decoded + feed_forward)
-        outputs = layers.Dense(1)(decoded)
-    else:
-        if cell == "bilstm":
-            units = 32
-            history, forward_h, forward_c, backward_h, backward_c = layers.Bidirectional(
-                layers.LSTM(units // 2, return_sequences=True, return_state=True)
-            )(inputs)
-            states = [
-                layers.Concatenate()([forward_h, backward_h]),
-                layers.Concatenate()([forward_c, backward_c]),
-            ]
-            recurrent_cell = layers.LSTM
-        else:
-            units = 16
-            if cell == "gru":
-                history = layers.GRU(units, return_sequences=True)(inputs)
-                final_state = layers.Lambda(
-                    lambda sequence: sequence[:, -1, :]
-                )(history)
-                states = [final_state]
-                recurrent_cell = layers.GRU
-            else:
-                recurrent_cell = (
-                    layers.SimpleRNN if cell == "simple_rnn" else layers.LSTM
-                )
-                history, *states = recurrent_cell(
-                    units, return_sequences=True, return_state=True
-                )(inputs)
-        repeated = layers.RepeatVector(N_PRED)(states[0])
-        if cell == "gru":
-            decoded = recurrent_cell(
-                units, return_sequences=True
-            )(repeated, initial_state=states)
-        else:
-            decoded, *_ = recurrent_cell(
-                units, return_sequences=True, return_state=True
-            )(repeated, initial_state=states)
-
-        if attention == "dot":
-            context = layers.Attention(score_mode="dot")([decoded, history])
-        elif attention == "additive":
-            context = layers.AdditiveAttention()([decoded, history])
-        elif attention == "multihead":
-            context = layers.MultiHeadAttention(4, units // 4)(decoded, history)
-        else:
-            context = None
-
-        if context is not None:
-            decoded = layers.Dense(units, activation="relu")(
-                layers.Concatenate()([decoded, context])
-            )
-        outputs = layers.TimeDistributed(layers.Dense(1))(decoded)
-
+    history = layers.GRU(
+        GRU_UNITS,
+        return_sequences=True,
+        name="encoder_gru",
+    )(inputs)
+    final_state = layers.Lambda(
+        lambda sequence: sequence[:, -1, :],
+        name="encoder_state",
+    )(history)
+    repeated = layers.RepeatVector(N_PRED)(final_state)
+    decoded = layers.GRU(
+        GRU_UNITS,
+        return_sequences=True,
+        name="decoder_gru",
+    )(repeated, initial_state=final_state)
+    if attention == "dot":
+        context = layers.Attention(score_mode="dot", name="dot_attention")([decoded, history])
+        decoded = layers.Concatenate()([decoded, context])
+    decoded = layers.Dense(GRU_UNITS, activation="relu", name="combine")(decoded)
+    outputs = layers.TimeDistributed(layers.Dense(1), name="pm25_forecast")(decoded)
     model = keras.Model(inputs, outputs)
     model.compile(optimizer="adam", loss="mse")
     return model
@@ -136,23 +83,20 @@ def evaluate_forecasts(model, X, y, pm_scale, pm_mean):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", nargs="+", type=int, default=[42, 123, 2025])
+    parser.add_argument(
+        "--attention",
+        nargs="+",
+        choices=["dot", "none"],
+        default=["dot", "none"],
+        help="Train the dot-attention model, its no-attention control, or both",
+    )
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/task2"))
-    parser.add_argument(
-        "--cell",
-        choices=["simple_rnn", "gru", "lstm", "bilstm", "transformer"],
-        default="gru",
-    )
-    parser.add_argument(
-        "--attention", choices=["none", "dot", "additive", "multihead"], default="dot"
-    )
     parser.add_argument("--epochs", type=int, default=25)
     parser.add_argument(
         "--evaluate-test", action="store_true",
-        help="Evaluate test only for the selected architecture/final seed runs",
+        help="Evaluate test data after training",
     )
     args = parser.parse_args()
-    if args.cell == "transformer" and args.attention != "multihead":
-        parser.error("The Transformer candidate uses multihead attention.")
 
     dataset = fetch_ucirepo(id=381)
     df = pd.concat([dataset.data.features, dataset.data.targets], axis=1)
@@ -175,97 +119,95 @@ def main():
     print("Train / validation / test samples:", len(y_train), len(y_val), len(y_test))
 
     pm_scale, pm_mean = scale[0], mean[0]
-    all_results = []
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    architecture = f"{args.cell}_{args.attention}"
-
-    for seed in args.seeds:
-        keras.backend.clear_session()
-        keras.utils.set_random_seed(seed)
-        folder = args.output_dir / architecture / f"seed_{seed}"
-        folder.mkdir(parents=True, exist_ok=True)
-        model = build_model(X_train.shape[1:], args.cell, args.attention)
-        checkpoint = folder / "best.weights.h5"
-        callbacks = [
-            keras.callbacks.ModelCheckpoint(
-                checkpoint, monitor="val_loss", mode="min", save_best_only=True, save_weights_only=True
-            ),
-            keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, min_lr=1e-5),
-            keras.callbacks.EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True),
+    if args.evaluate_test:
+        actual = y_test[:, :, 0] * pm_scale + pm_mean
+        last = X_test[:, -1, 0] * pm_scale + pm_mean
+        baseline = np.repeat(last[:, None], N_PRED, axis=1)
+        baseline_rows = [
+            {"model": "Persistence", "lead": f"+{step + 1}h", **scores(actual[:, step], baseline[:, step])}
+            for step in range(N_PRED)
         ]
-        history_log = model.fit(
-            X_train,
-            y_train,
-            validation_data=(X_val, y_val),
-            epochs=args.epochs,
-            batch_size=32,
-            callbacks=callbacks,
-            verbose=2,
-        )
-        best_epoch = int(np.argmin(history_log.history["val_loss"]))
-        pd.DataFrame(history_log.history).assign(
-            epoch=np.arange(1, len(history_log.history["loss"]) + 1)
-        ).to_csv(folder / "history.csv", index=False)
-        print(
-            f"Seed {seed}, best epoch {best_epoch + 1}: train loss={history_log.history['loss'][best_epoch]:.5f}, "
-            f"validation loss={history_log.history['val_loss'][best_epoch]:.5f}"
-        )
+        baseline_rows.append({
+            "model": "Persistence", "lead": "Pooled", **scores(actual, baseline),
+        })
+        persistence_dir = args.output_dir / "persistence"
+        persistence_dir.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(baseline_rows).to_csv(persistence_dir / "test_metrics.csv", index=False)
 
-        model.load_weights(checkpoint)
-        val_results, val_actual, val_forecast = evaluate_forecasts(
-            model, X_val, y_val, pm_scale, pm_mean
-        )
-        val_results.to_csv(folder / "val_metrics.csv", index=False)
-        pooled_validation = val_results.loc[val_results["lead"] == "Pooled"].iloc[0]
-        (folder / "val_metrics.json").write_text(
-            json.dumps(pooled_validation.to_dict(), indent=2), encoding="utf-8"
-        )
-        pd.DataFrame(
-            {"actual": val_actual.ravel(), "seq2seq": val_forecast.ravel()}
-        ).to_csv(folder / "val_predictions.csv", index=False)
+    for attention in args.attention:
+        architecture = f"gru_{attention}"
+        model_name = "GRU + dot attention" if attention == "dot" else "GRU without attention"
+        all_results = []
 
-        if args.evaluate_test:
-            test_results, actual, forecast = evaluate_forecasts(
-                model, X_test, y_test, pm_scale, pm_mean
+        for seed in args.seeds:
+            keras.backend.clear_session()
+            keras.utils.set_random_seed(seed)
+            folder = args.output_dir / architecture / f"seed_{seed}"
+            folder.mkdir(parents=True, exist_ok=True)
+            model = build_model(X_train.shape[1:], attention)
+            checkpoint = folder / "best.weights.h5"
+            callbacks = [
+                keras.callbacks.ModelCheckpoint(
+                    checkpoint, monitor="val_loss", mode="min", save_best_only=True, save_weights_only=True
+                ),
+                keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=2, min_lr=1e-5),
+                keras.callbacks.EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True),
+            ]
+            history_log = model.fit(
+                X_train,
+                y_train,
+                validation_data=(X_val, y_val),
+                epochs=args.epochs,
+                batch_size=32,
+                callbacks=callbacks,
+                verbose=2,
             )
-            last = X_test[:, -1, 0:1] * pm_scale + pm_mean
-            baseline = np.repeat(last, N_PRED, axis=1)
-            predictions = pd.DataFrame({
-                "actual": actual.ravel(),
-                "seq2seq": forecast.ravel(),
-                "persistence": baseline.ravel(),
-            })
-            predictions.to_csv(folder / "test_predictions.csv", index=False)
-            test_results.insert(0, "model", "Seq2Seq")
-            baseline_rows = []
-            for step in range(N_PRED):
-                baseline_rows.append({
-                    "model": "Persistence", "lead": f"+{step + 1}h",
-                    **scores(actual[:, step], baseline[:, step]),
-                })
-            baseline_rows.append({
-                "model": "Persistence", "lead": "Pooled", **scores(actual, baseline),
-            })
-            seed_results = pd.concat(
-                [test_results, pd.DataFrame(baseline_rows)], ignore_index=True
+            best_epoch = int(np.argmin(history_log.history["val_loss"]))
+            print(
+                f"{model_name}, seed {seed}, best epoch {best_epoch + 1}: "
+                f"train loss={history_log.history['loss'][best_epoch]:.5f}, "
+                f"validation loss={history_log.history['val_loss'][best_epoch]:.5f}"
             )
-            seed_results.insert(0, "seed", seed)
-            seed_results.to_csv(folder / "test_metrics.csv", index=False)
-            all_results.append(seed_results)
-            print(seed_results.round(3).to_string(index=False))
-        else:
-            print(f"Validation metrics for {architecture}, seed {seed}:")
-            print(val_results.round(3).to_string(index=False))
 
-    if all_results:
-        results = pd.concat(all_results, ignore_index=True)
-        summary = results.groupby(["model", "lead"])[
-            ["R²", "NSE", "MAE", "RMSE"]
-        ].agg(["mean", "std"])
-        summary.columns = [f"{metric}_{stat}" for metric, stat in summary.columns]
-        summary.to_csv(args.output_dir / architecture / "seed_summary.csv")
-        print("\nSeed summary")
-        print(summary.round(3).to_string())
+            model.load_weights(checkpoint)
+            val_results, _, _ = evaluate_forecasts(
+                model, X_val, y_val, pm_scale, pm_mean
+            )
+            val_results.to_csv(folder / "val_metrics.csv", index=False)
+            pooled_validation = val_results.loc[val_results["lead"] == "Pooled"].iloc[0]
+            (folder / "val_metrics.json").write_text(
+                json.dumps(pooled_validation.to_dict(), indent=2), encoding="utf-8"
+            )
+
+            if args.evaluate_test:
+                test_results, _, _ = evaluate_forecasts(
+                    model, X_test, y_test, pm_scale, pm_mean
+                )
+                test_results.insert(0, "model", model_name)
+                test_results.insert(0, "seed", seed)
+                test_results.to_csv(folder / "test_metrics.csv", index=False)
+                all_results.append(test_results)
+                print(test_results.round(3).to_string(index=False))
+            else:
+                print(val_results.round(3).to_string(index=False))
+
+        if all_results:
+            results = pd.concat(all_results, ignore_index=True)
+            summary = results.groupby("lead")[["R²", "NSE", "MAE", "RMSE"]].agg(["mean", "std"])
+            summary.columns = [f"{metric}_{stat}" for metric, stat in summary.columns]
+            model_dir = args.output_dir / architecture
+            summary.to_csv(model_dir / "seed_summary.csv")
+            pooled = summary.loc["Pooled"]
+            pd.DataFrame(
+                {
+                    "mean": [pooled[f"{metric}_mean"] for metric in ["R²", "NSE", "MAE", "RMSE"]],
+                    "std": [pooled[f"{metric}_std"] for metric in ["R²", "NSE", "MAE", "RMSE"]],
+                },
+                index=["R²", "NSE", "MAE", "RMSE"],
+            ).to_csv(model_dir / "test_mean_std.csv")
+            print(f"\n{model_name} seed summary")
+            print(summary.round(3).to_string())
 
 
 if __name__ == "__main__":

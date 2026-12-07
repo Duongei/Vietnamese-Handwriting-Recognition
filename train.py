@@ -38,7 +38,7 @@ def main():
         keras.mixed_precision.set_global_policy("mixed_float16")
 
     (train_imgs, train_texts), (val_imgs, val_texts) = load_train_val(args.data_dir, args.limit)
-    vocab = build_vocab(train_texts, Path(args.output_dir) / "vocab.json")
+    vocab = build_vocab(train_texts, folder / "vocab.json")
     print("Số ảnh train / val:", len(train_imgs), len(val_imgs), "| số token:", len(vocab))
     train_ds = make_dataset(
         train_imgs, encode_texts(train_texts, vocab), args.batch_size, training=True, seed=args.seed

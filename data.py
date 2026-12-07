@@ -14,7 +14,6 @@ SPECIAL = ["<pad>", "<bos>", "<eos>", "<unk>"]
 
 
 def load_split(data_dir, split, limit=0):
-    """Đọc ảnh (bytes JPEG) và nhãn của tập 'train' hoặc 'test' từ các file Parquet."""
     root = Path(data_dir)
     files = sorted(root.glob(f"{split}-*.parquet")) or sorted(root.glob(f"data/{split}-*.parquet"))
     if not files:
@@ -30,7 +29,6 @@ def load_split(data_dir, split, limit=0):
 
 
 def split_train_val(n):
-    """Chương 1: lấy ngẫu nhiên 10% tập train chính thức làm validation."""
     order = np.random.default_rng(SEED).permutation(n)
     n_val = int(round(n * VAL_RATIO))
     return np.sort(order[n_val:]), np.sort(order[:n_val])
@@ -47,7 +45,6 @@ def load_train_val(data_dir, limit=0):
 
 
 def build_vocab(texts, path):
-    """Có vocab.json rồi thì dùng lại (để không làm hỏng trọng số đã train), chưa có thì tạo từ nhãn train."""
     if Path(path).exists():
         return load_vocab(path)
     vocab = SPECIAL + sorted(set("".join(texts)))
@@ -60,7 +57,6 @@ def load_vocab(path):
 
 
 def encode_texts(texts, vocab):
-    """'abc' -> [<bos>, a, b, c, <eos>, <pad>, ...], mỗi dòng dài MAX_LEN + 2."""
     char_to_id = {ch: i for i, ch in enumerate(vocab)}
     rows = []
     for text in texts:
@@ -70,7 +66,6 @@ def encode_texts(texts, vocab):
 
 
 def decode_ids(ids, vocab):
-    """Đổi dãy id về chuỗi, dừng ở <eos> đầu tiên."""
     chars = []
     for i in ids:
         if i == EOS:
@@ -113,10 +108,6 @@ def load_image(image_bytes, augment=False):
 
 
 def make_dataset(images, labels, batch_size, training=False, seed=SEED):
-    """Dataset cho model.fit: ((ảnh, đầu vào decoder), nhãn đích).
-
-    Teacher forcing (Chương 8): đầu vào decoder = nhãn bỏ token cuối, đích = nhãn bỏ <bos>.
-    """
     ds = tf.data.Dataset.from_tensor_slices((images, labels))
     if training:
         ds = ds.shuffle(len(images), seed=seed)
@@ -128,7 +119,6 @@ def make_dataset(images, labels, batch_size, training=False, seed=SEED):
 
 
 def make_image_dataset(images, batch_size):
-    """Dataset chỉ có ảnh, dùng khi giải mã."""
     ds = tf.data.Dataset.from_tensor_slices(images)
     ds = ds.map(load_image, num_parallel_calls=tf.data.AUTOTUNE)
     return ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
